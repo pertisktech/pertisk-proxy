@@ -126,8 +126,15 @@ pub fn normalize_http_url(raw: &str) -> Option<String> {
     if raw.is_empty() {
         return None;
     }
-    let candidate = if raw.contains("://") {
+    let lower = raw.to_ascii_lowercase();
+    let candidate = if lower.starts_with("https://") || lower.starts_with("http://") {
         raw.to_string()
+    } else if lower.contains("://") {
+        // ftp://, javascript://, data://, etc.
+        return None;
+    } else if has_non_http_scheme(raw) {
+        // javascript:alert(1) — must not become https://javascript:alert(1).
+        return None;
     } else {
         format!("https://{raw}")
     };
@@ -136,6 +143,25 @@ pub fn normalize_http_url(raw: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// True for `scheme:…` that is not `host:port` (port must start with a digit).
+fn has_non_http_scheme(raw: &str) -> bool {
+    let Some(idx) = raw.find(':') else {
+        return false;
+    };
+    let scheme = &raw[..idx];
+    if scheme.is_empty()
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || matches!(c, '+' | '-' | '.'))
+    {
+        return false;
+    }
+    !raw[idx + 1..]
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_digit())
 }
 
 fn is_safe_http_url(url: &str) -> bool {
@@ -423,6 +449,9 @@ mod tests {
     fn unsafe_action_urls_are_rejected() {
         let content = test_content().with_action("Nope", "javascript:alert(1)");
         assert!(content.action.is_none());
+        assert!(normalize_http_url("javascript:alert(1)").is_none());
+        assert!(normalize_http_url("ftp://files.example/x").is_none());
+        assert!(normalize_http_url("data:text/html,hi").is_none());
         let linked = with_dashboard_link(test_content(), "  ");
         assert!(linked.action.is_none());
         let linked = with_dashboard_link(test_content(), "https://ok.example/login");
@@ -442,6 +471,10 @@ mod tests {
         assert_eq!(
             normalize_http_url("http://plain.example"),
             Some("http://plain.example".into())
+        );
+        assert_eq!(
+            normalize_http_url("localhost:8080/admin"),
+            Some("https://localhost:8080/admin".into())
         );
     }
 }

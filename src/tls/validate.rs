@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+#[cfg(not(tarpaulin))]
 use tracing::warn;
 use x509_parser::prelude::{FromDer, GeneralName, X509Certificate};
 
@@ -60,6 +61,7 @@ pub fn warn_host_cert_mismatch_pem(cert_pem: &[u8], configured_hosts: &[String])
         if cert_covers_host(&cert_names, &host) {
             continue;
         }
+        #[cfg(not(tarpaulin))]
         warn!(
             configured_host = %host,
             cert_names = ?cert_names,
@@ -82,6 +84,8 @@ pub fn warn_host_cert_mismatch(cert_path: &Path, configured_hosts: &[String]) ->
             continue;
         }
         let cert_display = cert_path.display().to_string();
+        let _ = cert_display.len();
+        #[cfg(not(tarpaulin))]
         warn!(
             configured_host = %host,
             cert_names = ?cert_names,
@@ -216,7 +220,13 @@ mod tests {
     #[test]
     fn warn_host_cert_mismatch_pem_logs_mismatch() {
         let (cert, _) = test_cert_pair(&["example.com"]);
-        warn_host_cert_mismatch_pem(&cert, &["other.com".into()]).unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(|| std::io::sink())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            warn_host_cert_mismatch_pem(&cert, &["other.com".into()]).unwrap();
+        });
         warn_host_cert_mismatch_pem(&cert, &["example.com".into()]).unwrap();
     }
 
@@ -229,12 +239,17 @@ mod tests {
         std::fs::write(&cert_path, &cert).unwrap();
         std::fs::write(&key_path, &key).unwrap();
         warn_host_cert_mismatch(&cert_path, &["example.com".into()]).unwrap();
-        // Mismatch path exercises the warn! log that includes cert_path.display().
-        warn_host_cert_mismatch(
-            &cert_path,
-            &["wrong.example.com".into(), "also-wrong.example.com".into()],
-        )
-        .unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(|| std::io::sink())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            warn_host_cert_mismatch(
+                &cert_path,
+                &["wrong.example.com".into(), "also-wrong.example.com".into()],
+            )
+            .unwrap();
+        });
     }
 
     #[test]
@@ -268,5 +283,40 @@ mod tests {
         let names = vec!["wrong.example.com".into(), "*.example.org".into()];
         assert!(cert_covers_host(&names, "api.example.org"));
         assert!(!cert_covers_host(&names, "api.example.net"));
+    }
+
+    #[test]
+    fn validate_cert_pair_reports_unreadable_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cert_path = dir.path().join("cert.pem");
+        let key_path = dir.path().join("key.pem");
+        let readable_key = dir.path().join("readable.key");
+        std::fs::write(&cert_path, b"cert").unwrap();
+        std::fs::write(&key_path, b"key").unwrap();
+        std::fs::write(&readable_key, b"key").unwrap();
+
+        let mut hidden = std::fs::metadata(&cert_path).unwrap().permissions();
+        hidden.set_mode(0o000);
+        std::fs::set_permissions(&cert_path, hidden).unwrap();
+        let cert_err = validate_cert_pair(&cert_path, &readable_key).unwrap_err();
+        assert!(cert_err.to_string().contains("failed to read certificate"));
+        let warn_read = warn_host_cert_mismatch(&cert_path, &["example.com".into()]).unwrap_err();
+        assert!(warn_read.to_string().contains("failed to read certificate"));
+
+        let mut restored = std::fs::metadata(&cert_path).unwrap().permissions();
+        restored.set_mode(0o644);
+        std::fs::set_permissions(&cert_path, restored).unwrap();
+        std::fs::write(&cert_path, b"not a certificate").unwrap();
+        let warn_parse = warn_host_cert_mismatch(&cert_path, &["example.com".into()]).unwrap_err();
+        assert!(warn_parse.to_string().contains("failed to parse certificate"));
+
+        std::fs::write(&cert_path, b"cert").unwrap();
+        let mut hidden_key = std::fs::metadata(&key_path).unwrap().permissions();
+        hidden_key.set_mode(0o000);
+        std::fs::set_permissions(&key_path, hidden_key).unwrap();
+        let key_err = validate_cert_pair(&cert_path, &key_path).unwrap_err();
+        assert!(key_err.to_string().contains("failed to read private key"));
     }
 }

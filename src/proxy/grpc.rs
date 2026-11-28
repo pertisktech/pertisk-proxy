@@ -361,29 +361,34 @@ pub fn grpc_upstream_timeout() -> std::time::Duration {
 }
 
 /// Client cancelled an HTTP/2 stream (common when Connect Watch retries or tab navigates away).
+///
+/// Pingora's H2 `write_response_header` uses `Error::because` (source Unset), while body
+/// writes use `into_down()` (Downstream). Match both so filter-time health/deny replies
+/// that hit a reset stream are not logged as Internal 500s.
 pub fn is_benign_downstream_disconnect(error: &pingora_error::Error) -> bool {
     use pingora_error::{ErrorSource, ErrorType};
+
+    let detail = format!("{error}");
+    let client_gone = detail.contains("unexpected frame type")
+        || detail.contains("inactive stream")
+        || detail.contains("stream no longer needed")
+        || detail.contains("Client closed H2")
+        || detail.contains("CANCEL")
+        || detail.contains("connection reset");
+
+    // Header write failures often arrive as Unset WriteError with the h2 user cause above.
+    if matches!(error.etype(), ErrorType::WriteError | ErrorType::H2Error) && client_gone {
+        return true;
+    }
 
     if error.esource() != &ErrorSource::Downstream {
         return false;
     }
 
-    if matches!(
+    matches!(
         error.etype(),
         ErrorType::ConnectionClosed | ErrorType::ReadError | ErrorType::WriteError
-    ) {
-        return true;
-    }
-
-    if matches!(error.etype(), ErrorType::H2Error) {
-        let detail = format!("{error}");
-        return detail.contains("stream no longer needed")
-            || detail.contains("Client closed H2")
-            || detail.contains("CANCEL")
-            || detail.contains("connection reset");
-    }
-
-    false
+    )
 }
 
 /// Join HTTP/2 multiple Cookie headers for HTTP/1.1 upstream (Omni Auth0 sessions).
@@ -523,6 +528,14 @@ mod tests {
     }
 
     #[test]
+    fn rebuild_upstream_path_keeps_query() {
+        let mut req = RequestHeader::build(http::Method::POST, b"/svc/Method", None).unwrap();
+        req.set_uri(Uri::from_static("/svc/Method?x=1"));
+        rebuild_upstream_path(&mut req, "/svc/Method").unwrap();
+        assert_eq!(req.uri.path_and_query().unwrap().as_str(), "/svc/Method?x=1");
+    }
+
+    #[test]
     fn omni_rpc_path_detection() {
         assert!(is_grpc_rpc_path(
             "/api/omni.resources.ResourceService/Watch"
@@ -642,6 +655,12 @@ mod tests {
         std::env::remove_var("PERTISK_GRPC_H2C_KEEPALIVE_SECS");
 
         assert_eq!(grpc_upstream_timeout().as_secs(), 3600);
+        assert_eq!(grpc_h2_ping_interval().as_secs(), 20);
+        std::env::set_var("PERTISK_GRPC_H2C_KEEPALIVE_SECS", "15");
+        assert_eq!(grpc_h2_ping_interval().as_secs(), 15);
+        std::env::set_var("PERTISK_GRPC_H2C_KEEPALIVE_SECS", "0");
+        assert_eq!(grpc_h2_ping_interval().as_secs(), 20);
+        std::env::set_var("PERTISK_GRPC_H2C_KEEPALIVE_SECS", "nope");
         assert_eq!(grpc_h2_ping_interval().as_secs(), 20);
 
         restore_env_var("PERTISK_GRPC_UPSTREAM_REQUEST_TIMEOUT_SECS", saved_timeout);
@@ -786,6 +805,14 @@ mod tests {
     }
 
     #[test]
+    fn rebuild_upstream_path_preserves_query() {
+        let mut req =
+            RequestHeader::build(http::Method::POST, b"/api/foo.Bar/Get?x=1", None).unwrap();
+        rebuild_upstream_path(&mut req, "/rewritten").unwrap();
+        assert_eq!(req.uri.path_and_query().unwrap().as_str(), "/rewritten?x=1");
+    }
+
+    #[test]
     fn benign_downstream_non_h2_error_is_not_benign() {
         use pingora_error::{Error, ErrorType};
         let err = Error::new_down(ErrorType::InternalError);
@@ -911,5 +938,26 @@ mod tests {
         assert!(is_benign_downstream_disconnect(&Error::new_down(
             ErrorType::WriteError
         )));
+    }
+
+    #[test]
+    fn benign_h2_header_write_unexpected_frame_type_unset_source() {
+        use pingora_error::{Error, ErrorType};
+
+        // Mirrors pingora H2 write_response_header: WriteError + Unset via because().
+        let cause = std::io::Error::other("user error: unexpected frame type");
+        let err = Error::because(
+            ErrorType::WriteError,
+            "while writing h2 response to downstream",
+            cause,
+        );
+        assert!(is_benign_downstream_disconnect(&err));
+
+        let real = Error::because(
+            ErrorType::WriteError,
+            "while writing h2 response to downstream",
+            std::io::Error::other("broken pipe something else"),
+        );
+        assert!(!is_benign_downstream_disconnect(&real));
     }
 }

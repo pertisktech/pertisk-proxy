@@ -253,4 +253,10 @@ routes:
         let loaded = load(&path).unwrap();
         assert!(loaded.table.match_route("file.example.com", "/").is_some());
     }
+
+    #[test]
+    fn load_missing_file_errors() {
+        let err = load(std::path::Path::new("/tmp/pertisk-no-such-routes.yaml")).unwrap_err();
+        assert!(err.to_string().contains("failed to read routes config"));
+    }
 }

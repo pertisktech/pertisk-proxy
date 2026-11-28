@@ -158,6 +158,10 @@ mod tests {
             "[::]:443, 0.0.0.0:443"
         );
         assert_eq!(effective_listen_display("[::]:80"), "[::]:80");
+        assert_eq!(
+            effective_udp_listen_display("127.0.0.1:8443"),
+            "127.0.0.1:8443"
+        );
     }
 
     #[test]
@@ -169,5 +173,7 @@ mod tests {
         assert_eq!(h3_bind_candidates("127.0.0.1:8443").len(), 1);
         assert_eq!(effective_listen_display("not-an-addr"), "not-an-addr");
         assert_eq!(effective_udp_listen_display("not-an-addr"), "not-an-addr");
+        let udp = effective_udp_listen_display("0.0.0.0:443");
+        assert!(udp.contains("0.0.0.0:443") || udp.contains("[::]:443"));
     }
 }

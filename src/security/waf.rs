@@ -297,7 +297,7 @@ mod tests {
         let req = RequestView {
             method: "GET",
             path: "/",
-            query: "id=1%27%20or%201%3D1--",
+            query: "id=1%27%20or%201%3D1--%2f",
             user_agent: Some("Mozilla"),
             accept: None,
             accept_language: None,

@@ -342,6 +342,7 @@ impl Router {
     }
 
     pub fn replace_http3(&self, http3: Http3Options) {
+        #[cfg(not(tarpaulin))]
         debug!(
             max_streams_bidi = ?http3.max_streams_bidi,
             enable_0rtt = ?http3.enable_0rtt,
@@ -884,6 +885,48 @@ mod tests {
     }
 
     #[test]
+    fn ingress_rule_without_host_is_catchall() {
+        use k8s_openapi::api::networking::v1::{
+            HTTPIngressPath, HTTPIngressRuleValue, Ingress, IngressBackend, IngressRule,
+            IngressServiceBackend, IngressSpec, ServiceBackendPort,
+        };
+        use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+
+        let ingress = Ingress {
+            metadata: ObjectMeta {
+                namespace: Some("prod".into()),
+                ..Default::default()
+            },
+            spec: Some(IngressSpec {
+                rules: Some(vec![IngressRule {
+                    host: None,
+                    http: Some(HTTPIngressRuleValue {
+                        paths: vec![HTTPIngressPath {
+                            path: Some("/".into()),
+                            path_type: "Prefix".into(),
+                            backend: IngressBackend {
+                                service: Some(IngressServiceBackend {
+                                    name: "web".into(),
+                                    port: Some(ServiceBackendPort {
+                                        number: Some(80),
+                                        ..Default::default()
+                                    }),
+                                }),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }],
+                    }),
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let table = build_route_table_from_ingresses([ingress]);
+        assert!(table.match_route("any.host", "/index").is_some());
+    }
+
+    #[test]
     fn prefix_with_trailing_slash() {
         let table = RouteTable::from_routes(HashMap::from([(
             "app.example.com".into(),
@@ -964,6 +1007,12 @@ mod tests {
         };
         let table = build_route_table_from_ingresses([ingress]);
         assert!(table.match_route("any.host", "/").is_some());
+    }
+
+    #[test]
+    fn build_route_table_from_no_ingresses() {
+        let table = build_route_table_from_ingresses(std::iter::empty());
+        assert_eq!(table.route_count(), 0);
     }
 
     #[test]

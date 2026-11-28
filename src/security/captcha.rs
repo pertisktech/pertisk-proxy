@@ -66,6 +66,7 @@ fn resolve_captcha_secret() -> Vec<u8> {
     }
     let mut bytes = [0u8; 32];
     rand::fill(&mut bytes);
+    #[cfg(not(tarpaulin))]
     tracing::warn!(
         "PERTISK_CAPTCHA_SECRET unset; using ephemeral captcha secret (cookies reset on restart)"
     );

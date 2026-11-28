@@ -234,15 +234,19 @@ impl ProxyHttp for Gateway {
         let path = session.req_header().uri.path().to_string();
         let protocol = downstream_protocol_label(session);
 
-        if health::try_respond_health(
+        match health::try_respond_health(
             session,
             &method,
             &path,
             &format!("pertisk-proxy/{protocol}"),
         )
-        .await?
+        .await
         {
-            return Ok(true);
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            // Client reset the H2 stream before/while we wrote the probe response.
+            Err(e) if grpc::is_benign_downstream_disconnect(&e) => return Ok(true),
+            Err(e) => return Err(e),
         }
 
         if let Some(store) = &self.http01_store {
@@ -1020,9 +1024,9 @@ impl ProxyHttp for Gateway {
         &self,
         session: &mut Session,
         e: &Error,
-        ctx: &mut Self::CTX,
+        _ctx: &mut Self::CTX,
     ) -> FailToProxy {
-        if (ctx.is_grpc || ctx.is_long_lived_stream) && grpc::is_benign_downstream_disconnect(e) {
+        if grpc::is_benign_downstream_disconnect(e) {
             return FailToProxy {
                 error_code: 0,
                 can_reuse_downstream: false,

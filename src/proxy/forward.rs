@@ -488,6 +488,10 @@ mod tests {
             pairs[1],
             ("X-Forwarded-For", "198.51.100.1, 203.0.113.5".to_string())
         );
+        let fresh = forwarded_client_ip_header_pairs("203.0.113.5", None);
+        assert_eq!(fresh[1].1, "203.0.113.5");
+        let blank = forwarded_client_ip_header_pairs("203.0.113.5", Some("   "));
+        assert_eq!(blank[1].1, "203.0.113.5");
     }
 
     #[test]
