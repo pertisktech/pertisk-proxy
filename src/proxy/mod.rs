@@ -202,10 +202,17 @@ impl ProxyHttp for Gateway {
     }
 
     async fn early_request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<()> {
-        ctx.log_started = Some(Instant::now());
         ctx.metrics_counted = true;
         self.metrics.inc_active_connections();
+
+        // Health probes never need gRPC/WebSocket/registry classification — keep this
+        // path as light as the H3 inline probe so k6 H2 numbers stay competitive.
         let req = session.req_header();
+        if health::is_health_probe(&req.method, req.uri.path()) {
+            return Ok(());
+        }
+
+        ctx.log_started = Some(Instant::now());
         let host = request_host(req);
         let (is_grpc, is_grpc_web) =
             grpc::classify_grpc_request(&req.headers, &req.method, req.uri.path(), &host);
@@ -232,22 +239,16 @@ impl ProxyHttp for Gateway {
     async fn request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<bool> {
         let method = session.req_header().method.clone();
         let path = session.req_header().uri.path().to_string();
-        let protocol = downstream_protocol_label(session);
 
-        match health::try_respond_health(
-            session,
-            &method,
-            &path,
-            &format!("pertisk-proxy/{protocol}"),
-        )
-        .await
-        {
+        match health::try_respond_health(session, &method, &path).await {
             Ok(true) => return Ok(true),
             Ok(false) => {}
             // Client reset the H2 stream before/while we wrote the probe response.
             Err(e) if grpc::is_benign_downstream_disconnect(&e) => return Ok(true),
             Err(e) => return Err(e),
         }
+
+        let protocol = downstream_protocol_label(session);
 
         if let Some(store) = &self.http01_store {
             if let Some(token) = path.strip_prefix("/.well-known/acme-challenge/") {
