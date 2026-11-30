@@ -1,5 +1,7 @@
 /target
 **/*.rs.bk
+.PERTISK_PROXY_VERSION
+.pertisk_proxy_VERSION
 .env
 .env.*
 !.env.example

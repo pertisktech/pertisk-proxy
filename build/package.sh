@@ -97,9 +97,9 @@ build_native() {
   command -v zig >/dev/null 2>&1 || . build/ci-ensure-zig.sh
   rustup target add "$rust_target_dir" 2>/dev/null || true
   if [ -n "$features" ]; then
-    CARGO_BUILD_JOBS="$CARGO_JOBS" pertisk_proxy_VERSION="$VERSION" cargo zigbuild --release --locked --target "$rust_target" --bin "$bin" --features "$features"
+    CARGO_BUILD_JOBS="$CARGO_JOBS" PERTISK_PROXY_VERSION="$VERSION" cargo zigbuild --release --locked --target "$rust_target" --bin "$bin" --features "$features"
   else
-    CARGO_BUILD_JOBS="$CARGO_JOBS" pertisk_proxy_VERSION="$VERSION" cargo zigbuild --release --locked --target "$rust_target" --bin "$bin"
+    CARGO_BUILD_JOBS="$CARGO_JOBS" PERTISK_PROXY_VERSION="$VERSION" cargo zigbuild --release --locked --target "$rust_target" --bin "$bin"
   fi
   cp "target/${rust_target_dir}/release/$bin" "./${bin}-linux-${ARCH}"
 }

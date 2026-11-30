@@ -54,7 +54,7 @@ fi
 JOBS="${CARGO_BUILD_JOBS:-$DEFAULT_JOBS}"
 export CARGO_BUILD_JOBS="$JOBS"
 export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-$JOBS}"
-export pertisk_proxy_VERSION="${VERSION#v}"
+export PERTISK_PROXY_VERSION="${VERSION#v}"
 export RUST_MIN_STACK="${RUST_MIN_STACK:-16777216}"
 # CI: no incremental cache across clean checkouts; slightly less disk/RAM churn.
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
@@ -64,7 +64,7 @@ if [ "$ARCH" = "$HOST" ]; then
 else
   MODE=cross
 fi
-echo "ci-release-native-bins: mode=${MODE} host=${HOST} arch=${ARCH} jobs=${JOBS} target=${TARGET} rust_target=${RUST_TARGET} version=${pertisk_proxy_VERSION}"
+echo "ci-release-native-bins: mode=${MODE} host=${HOST} arch=${ARCH} jobs=${JOBS} target=${TARGET} rust_target=${RUST_TARGET} version=${PERTISK_PROXY_VERSION}"
 copy_bin() {
   local bin="$1"
   cp "target/${RUST_TARGET_DIR}/release/${bin}" "./${bin}-linux-${ARCH}"

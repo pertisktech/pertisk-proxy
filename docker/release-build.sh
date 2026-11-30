@@ -17,6 +17,34 @@ JOBS="${CARGO_BUILD_JOBS:-$(nproc)}"
 export CARGO_BUILD_JOBS="${JOBS}"
 mkdir -p /app/out
 
+# Package VERSION must win over Cargo.toml (0.1.0). Docker target caches otherwise
+# keep a stale env!("PERTISK_PROXY_VERSION") from an earlier build.
+VERSION="${PERTISK_PROXY_VERSION:-${pertisk_proxy_VERSION:-${VERSION:-}}}"
+if [ -z "$VERSION" ]; then
+  echo "release-build: VERSION/PERTISK_PROXY_VERSION is unset" >&2
+  exit 1
+fi
+export PERTISK_PROXY_VERSION="$VERSION"
+printf '%s' "$PERTISK_PROXY_VERSION" >/app/.PERTISK_PROXY_VERSION
+echo "release-build: PERTISK_PROXY_VERSION=${PERTISK_PROXY_VERSION} target=${RUST_TARGET}"
+
+# Bust fingerprints so build.rs re-runs and version-dependent units recompile.
+for dir in /app/target/*/release /app/target/*/debug; do
+  [ -d "$dir" ] || continue
+  rm -rf \
+    "$dir"/build/pertisk-proxy-* \
+    "$dir"/.fingerprint/pertisk-proxy-* \
+    "$dir"/deps/pertisk_proxy-* \
+    "$dir"/deps/libpertisk_proxy-* \
+    "$dir"/pertisk-proxy \
+    "$dir"/pertisk-proxy.d \
+    "$dir"/pertisk-proxy-ingress \
+    "$dir"/pertisk-proxy-ingress.d \
+    "$dir"/migrate-sqlite-to-scylla \
+    "$dir"/migrate-sqlite-to-scylla.d \
+    2>/dev/null || true
+done
+
 rustup target add "${RUST_TARGET_DIR}"
 
 build_one() {

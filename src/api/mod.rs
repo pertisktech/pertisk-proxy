@@ -56,7 +56,7 @@ use crate::Router as ProxyRouter;
 #[cfg(feature = "acme")]
 use crate::tls::AcmeManager;
 
-const VERSION: &str = env!("pertisk_proxy_VERSION");
+const VERSION: &str = env!("PERTISK_PROXY_VERSION");
 const SESSION_TTL_SECS: u64 = 86_400;
 
 #[derive(Clone)]

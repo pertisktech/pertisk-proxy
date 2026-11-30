@@ -152,7 +152,7 @@ fn main() -> Result<()> {
         proxy_log
             .push(ProxyLogEntry::config_reload(format!(
                 "started pertisk-proxy {}",
-                env!("pertisk_proxy_VERSION")
+                env!("PERTISK_PROXY_VERSION")
             )))
             .await;
     });

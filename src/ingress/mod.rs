@@ -234,7 +234,7 @@ pub fn run() -> anyhow::Result<()> {
         proxy_log
             .push(ProxyLogEntry::config_reload(format!(
                 "started pertisk-proxy-ingress {}",
-                env!("pertisk_proxy_VERSION")
+                env!("PERTISK_PROXY_VERSION")
             )))
             .await;
     });

@@ -41,16 +41,6 @@ pub fn is_health_probe(method: &Method, path: &str) -> bool {
     matches!(*method, Method::GET | Method::HEAD) && is_health_path(path)
 }
 
-fn health_body(path: &str) -> &'static [u8] {
-    // tarpaulin::skip_start
-    if is_json_health_path(path) {
-        API_HEALTH_BODY
-    } else {
-        b"ok"
-    }
-    // tarpaulin::skip_end
-}
-
 fn build_probe_header(
     content_type: &'static str,
     content_length: &'static str,
@@ -104,24 +94,30 @@ fn probe_header(method: &Method, path: &str, http2: bool) -> &'static ResponseHe
 ///
 /// Writes directly to the downstream session (skips module filters) and clones
 /// prebuilt headers so the k6 `/api/health` path stays allocation-light.
-pub async fn try_respond_health(
-    session: &mut Session,
-    method: &Method,
-    path: &str,
-) -> pingora_core::Result<bool> {
+pub async fn try_respond_health(session: &mut Session) -> pingora_core::Result<bool> {
     // tarpaulin::skip_start
-    if !is_health_probe(method, path) {
-        return Ok(false);
-    }
+    let (is_get, body, header) = {
+        let req = session.req_header();
+        if !is_health_probe(&req.method, req.uri.path()) {
+            return Ok(false);
+        }
+        let path = req.uri.path();
+        let http2 = session.as_downstream().is_http2();
+        let header = probe_header(&req.method, path, http2).clone();
+        let body: &'static [u8] = if is_json_health_path(path) {
+            API_HEALTH_BODY
+        } else {
+            b"ok"
+        };
+        (req.method == Method::GET, body, header)
+    };
 
-    let http2 = session.as_downstream().is_http2();
-    let header = probe_header(method, path, http2).clone();
     let downstream = session.as_downstream_mut();
     downstream.write_response_header(Box::new(header)).await?;
-
-    if method == Method::GET {
-        let body = Bytes::from_static(health_body(path));
-        downstream.write_response_body(body, true).await?;
+    if is_get {
+        downstream
+            .write_response_body(Bytes::from_static(body), true)
+            .await?;
     } else {
         // HEAD: headers already advertise Content-Length; finish the stream.
         downstream.write_response_body(Bytes::new(), true).await?;

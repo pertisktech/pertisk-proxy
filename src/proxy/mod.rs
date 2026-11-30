@@ -49,6 +49,8 @@ pub struct RequestCtx {
     pub log_started: Option<Instant>,
     pub log_upstream: Option<String>,
     pub metrics_counted: bool,
+    /// Local health/readiness probe — skip access-log warehouse (matches H3 probe path).
+    pub is_health_probe: bool,
 }
 
 impl From<crate::proxy::forward::MiddlewareAction> for RequestCtx {
@@ -77,6 +79,7 @@ impl From<crate::proxy::forward::MiddlewareAction> for RequestCtx {
             log_started: None,
             log_upstream: None,
             metrics_counted: false,
+            is_health_probe: false,
         }
     }
 }
@@ -149,6 +152,18 @@ impl Gateway {
             self.metrics.inc_http_requests();
         }
 
+        // Health probes use fixed response sizes; skip header scans.
+        if ctx.is_health_probe {
+            if h2 {
+                // GET /api/health → 15-byte JSON body (HEAD sends 0).
+                let req = session.req_header();
+                if req.method == http::Method::GET {
+                    self.metrics.add_bytes_sent(15);
+                }
+            }
+            return;
+        }
+
         if ctx.is_grpc {
             self.metrics.inc_grpc_requests();
         }
@@ -202,16 +217,17 @@ impl ProxyHttp for Gateway {
     }
 
     async fn early_request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<()> {
-        ctx.metrics_counted = true;
-        self.metrics.inc_active_connections();
-
-        // Health probes never need gRPC/WebSocket/registry classification — keep this
-        // path as light as the H3 inline probe so k6 H2 numbers stay competitive.
+        // Health probes never need gRPC/WebSocket/registry classification or active-
+        // connection accounting — keep this path as light as the H3 inline probe.
         let req = session.req_header();
         if health::is_health_probe(&req.method, req.uri.path()) {
+            ctx.is_health_probe = true;
+            ctx.metrics_counted = true;
             return Ok(());
         }
 
+        ctx.metrics_counted = true;
+        self.metrics.inc_active_connections();
         ctx.log_started = Some(Instant::now());
         let host = request_host(req);
         let (is_grpc, is_grpc_web) =
@@ -237,17 +253,16 @@ impl ProxyHttp for Gateway {
     }
 
     async fn request_filter(&self, session: &mut Session, ctx: &mut Self::CTX) -> Result<bool> {
-        let method = session.req_header().method.clone();
-        let path = session.req_header().uri.path().to_string();
-
-        match health::try_respond_health(session, &method, &path).await {
-            Ok(true) => return Ok(true),
-            Ok(false) => {}
-            // Client reset the H2 stream before/while we wrote the probe response.
-            Err(e) if grpc::is_benign_downstream_disconnect(&e) => return Ok(true),
-            Err(e) => return Err(e),
+        if ctx.is_health_probe {
+            match health::try_respond_health(session).await {
+                Ok(true) => return Ok(true),
+                Ok(false) => {}
+                Err(e) if grpc::is_benign_downstream_disconnect(&e) => return Ok(true),
+                Err(e) => return Err(e),
+            }
         }
 
+        let path = session.req_header().uri.path().to_string();
         let protocol = downstream_protocol_label(session);
 
         if let Some(store) = &self.http01_store {
@@ -947,8 +962,16 @@ impl ProxyHttp for Gateway {
         let upstream_error = e.is_some_and(|err| *err.esource() == ErrorSource::Upstream);
         self.record_request_metrics(session, ctx, &host, upstream_error);
         if ctx.metrics_counted {
-            self.metrics.dec_active_connections();
+            // Health probes skip active-connection accounting in early_request_filter.
+            if !ctx.is_health_probe {
+                self.metrics.dec_active_connections();
+            }
             ctx.metrics_counted = false;
+        }
+
+        // Match H3: probes count in metrics but do not flood the access-log warehouse.
+        if ctx.is_health_probe && e.is_none() {
+            return;
         }
 
         let sink_on = self.access_log.enabled();

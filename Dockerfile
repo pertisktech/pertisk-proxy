@@ -64,7 +64,7 @@ COPY scripts/get.sh ./scripts/get.sh
 COPY tunnel ./tunnel
 COPY admin/dist ./admin/dist
 ENV RUST_MIN_STACK=16777216
-ENV pertisk_proxy_VERSION=${VERSION}
+ENV PERTISK_PROXY_VERSION=${VERSION}
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked,id=pertisk-ingress-registry-${TARGETPLATFORM} \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked,id=pertisk-ingress-git-${TARGETPLATFORM} \
     --mount=type=cache,target=/app/target,sharing=locked,id=pertisk-ingress-target-${TARGETPLATFORM} \
