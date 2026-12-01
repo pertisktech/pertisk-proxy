@@ -10,8 +10,8 @@ name = "pertisk-tunnel-client"
 path = "src/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
-clap = { version = "4.6.7", features = ["derive", "env"] }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
 pertisk-tunnel-proto = { path = "../proto" }
 quinn = "0.11.12"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
@@ -20,4 +20,4 @@ tokio = { version = "1.54.1", features = ["full"] }
 toml = "0.8.23"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-webpki-roots = "1.0.11"
+webpki-roots = "1.0.12"
