@@ -435,6 +435,11 @@ fn session_username(sessions: &DashMap<String, SessionEntry>, token: &str) -> Op
 }
 
 pub(super) async fn is_authorized(state: &AdminState, headers: &HeaderMap) -> bool {
+    // Match require_auth_middleware / is_token_authorized: when auth is off, handlers
+    // that re-check here must not 401 (admin UI login ↔ dashboard loop via /api/metrics).
+    if !state.auth_required {
+        return true;
+    }
     resolve_username(state, headers).await.is_some()
 }
 

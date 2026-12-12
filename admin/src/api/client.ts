@@ -480,11 +480,22 @@ export const api = {
       auth_required: boolean;
       can_change_password?: boolean;
     }>('/auth/config'),
-  login: (password: string, username = 'admin') =>
-    request<{ token: string; username: string; expires_in: number }>('/auth/login', {
+  async login(password: string, username = 'admin') {
+    // Do not use request(): a failed login is HTTP 401 and must not clear/redirect
+    // as if an existing session expired.
+    const r = await fetch(`${API}/auth/login`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password, username }),
-    }),
+    });
+    if (!r.ok) {
+      const body = await parseJsonBody<{ error?: string }>(r).catch(
+        () => ({} as { error?: string }),
+      );
+      throw new Error(body.error || `${r.status} ${r.statusText}`);
+    }
+    return parseJsonBody<{ token: string; username: string; expires_in: number }>(r);
+  },
   authCheck: () =>
     request<{
       authenticated: boolean;
