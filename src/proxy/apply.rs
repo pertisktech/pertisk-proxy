@@ -222,7 +222,15 @@ pub fn migrate_from_routes_yaml(yaml: &str) -> Result<Config> {
     let mut sites = Vec::new();
 
     for (host, route) in loaded.table.all_routes() {
-        let upstream = format!("http://{}:{}", route.backend.address, route.backend.port);
+        let address = &route.backend.address;
+        let port_suffix = format!(":{}", route.backend.port);
+        let host_port = if address.ends_with(&port_suffix) {
+            address.clone()
+        } else {
+            format!("{address}{port_suffix}")
+        };
+        let scheme = if route.backend.use_tls { "https" } else { "http" };
+        let upstream = format!("{scheme}://{host_port}");
         let backend_name = format!("backend-{}", route.backend.address.replace(':', "-"));
         backends.entry(backend_name.clone()).or_insert(upstream);
         sites.push(Site {
