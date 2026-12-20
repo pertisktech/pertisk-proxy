@@ -29,6 +29,13 @@ rules:
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "list", "watch", "create", "update", "patch"]
+  # default/kubernetes endpoints, dialed directly for the HTTP/3 API client
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["endpoints"]
+    verbs: ["get"]
   # Cluster dashboard (admin UI): read-only list for namespaces, pods, deployments, services, nodes
   - apiGroups: [""]
     resources: ["namespaces"]

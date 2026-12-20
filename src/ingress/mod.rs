@@ -2,6 +2,8 @@
 
 #[cfg(feature = "ingress")]
 mod controller;
+#[cfg(all(feature = "ingress", feature = "h3-quinn"))]
+mod kube_h3;
 #[cfg(feature = "ingress")]
 pub mod gateway_api;
 #[cfg(feature = "ingress")]
@@ -62,6 +64,19 @@ fn load_controller_config() -> IngressControllerConfig {
     }
 }
 
+/// Prefer HTTP/3 to the apiserver; `PERTISK_KUBE_HTTP3=false` keeps TCP.
+#[cfg(feature = "ingress")]
+async fn kube_client(tcp: kube::Client) -> kube::Client {
+    #[cfg(feature = "h3-quinn")]
+    if leader_election::env_flag("PERTISK_KUBE_HTTP3", true) {
+        match kube_h3::connect(tcp.clone()).await {
+            Ok(client) => return client,
+            Err(err) => tracing::warn!(error = %err, "Kubernetes API over HTTP/3 unavailable; using TCP"),
+        }
+    }
+    tcp
+}
+
 #[cfg(feature = "ingress")]
 pub fn run() -> anyhow::Result<()> {
     use std::sync::atomic::AtomicBool;
@@ -107,7 +122,7 @@ pub fn run() -> anyhow::Result<()> {
     let lease_name = leader_election::resolve_lease_name("pertisk-ingress-leader");
 
     let (client, leader_state) = tokio_runtime.block_on(async {
-        let client = Client::try_default().await?;
+        let client = kube_client(Client::try_default().await?).await;
         let leader_state = if leader_enabled {
             let config = leader_election::LeaderElectionConfig {
                 namespace: namespace.clone(),
