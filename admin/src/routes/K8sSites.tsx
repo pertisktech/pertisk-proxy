@@ -32,7 +32,21 @@ const SELECT_PLACEHOLDER = '— Select —';
 
 function siteKind(site: Site, kind: K8sPageKind): boolean {
   const k = site.k8s_resource_kind || 'ingress';
-  return kind === 'gateway' ? k === 'httproute' : k === 'ingress';
+  return kind === 'gateway' ? k === 'httproute' : k === 'ingress' || k === 'pertiskingress';
+}
+
+/** PertiskIngress sites are read-only here: edit/delete call the networking/v1 Ingress API. */
+function isPertiskCrdSite(site: Site): boolean {
+  return site.k8s_resource_kind === 'pertiskingress';
+}
+
+function resourceLabel(site: Site): string {
+  const ref = `${site.ingress_namespace}/${site.ingress_name}`;
+  return isPertiskCrdSite(site) ? `PertiskIngress ${ref}` : ref;
+}
+
+function siteKey(site: Site): string {
+  return `${site.ingress_namespace}/${site.ingress_name}/${site.host}/${site.routes[0]?.path ?? ''}`;
 }
 
 function portsForService(services: K8sServiceRow[], serviceName: string): K8sServicePortDetail[] {
@@ -370,28 +384,32 @@ export function K8sSites({ k8sPageKind }: { k8sPageKind: K8sPageKind }) {
                 </thead>
                 <tbody>
                   {pageItems.map((site) => (
-                    <tr key={`${site.ingress_namespace}/${site.ingress_name}/${site.host}`} className="border-t border-border">
+                    <tr key={siteKey(site)} className="border-t border-border">
                       <td className="px-4 py-3 font-medium">{site.host}</td>
-                      <td className="px-4 py-3 text-text-secondary">
-                        {site.ingress_namespace}/{site.ingress_name}
-                      </td>
+                      <td className="px-4 py-3 text-text-secondary">{resourceLabel(site)}</td>
                       <td className="px-4 py-3">{site.backend}</td>
                       <td className="px-4 py-3 text-right">
-                        <button type="button" className="mr-2 p-1 hover:text-primary" onClick={() => void openEdit(site)}>
-                          <Pencil size={16} />
-                        </button>
-                        <button
-                          type="button"
-                          className="p-1 hover:text-red-500"
-                          onClick={() =>
-                            setDeleteRef({
-                              namespace: site.ingress_namespace || 'default',
-                              name: site.ingress_name || '',
-                            })
-                          }
-                        >
-                          <Trash2 size={16} />
-                        </button>
+                        {isPertiskCrdSite(site) ? (
+                          <span className="text-xs text-text-secondary">managed by kubectl</span>
+                        ) : (
+                          <>
+                            <button type="button" className="mr-2 p-1 hover:text-primary" onClick={() => void openEdit(site)}>
+                              <Pencil size={16} />
+                            </button>
+                            <button
+                              type="button"
+                              className="p-1 hover:text-red-500"
+                              onClick={() =>
+                                setDeleteRef({
+                                  namespace: site.ingress_namespace || 'default',
+                                  name: site.ingress_name || '',
+                                })
+                              }
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          </>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -399,28 +417,32 @@ export function K8sSites({ k8sPageKind }: { k8sPageKind: K8sPageKind }) {
               </table>
             ) : (
               pageItems.map((site) => (
-                <div key={`${site.ingress_namespace}/${site.ingress_name}/${site.host}`} className="rounded-lg border border-border bg-surface p-4">
+                <div key={siteKey(site)} className="rounded-lg border border-border bg-surface p-4">
                   <div className="mb-2 flex items-center gap-2 font-semibold">
                     <Globe size={16} /> {site.host}
                   </div>
-                  <div className="text-sm text-text-secondary">{site.ingress_namespace}/{site.ingress_name}</div>
-                  <div className="mt-3 flex gap-2">
-                    <button type="button" className="rounded border border-border px-2 py-1 text-sm" onClick={() => void openEdit(site)}>
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      className="rounded border border-border px-2 py-1 text-sm text-red-500"
-                      onClick={() =>
-                        setDeleteRef({
-                          namespace: site.ingress_namespace || 'default',
-                          name: site.ingress_name || '',
-                        })
-                      }
-                    >
-                      Delete
-                    </button>
-                  </div>
+                  <div className="text-sm text-text-secondary">{resourceLabel(site)}</div>
+                  {isPertiskCrdSite(site) ? (
+                    <div className="mt-3 text-xs text-text-secondary">managed by kubectl</div>
+                  ) : (
+                    <div className="mt-3 flex gap-2">
+                      <button type="button" className="rounded border border-border px-2 py-1 text-sm" onClick={() => void openEdit(site)}>
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded border border-border px-2 py-1 text-sm text-red-500"
+                        onClick={() =>
+                          setDeleteRef({
+                            namespace: site.ingress_namespace || 'default',
+                            name: site.ingress_name || '',
+                          })
+                        }
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))
             )}

@@ -8,6 +8,8 @@ mod kube_h3;
 pub mod gateway_api;
 #[cfg(feature = "ingress")]
 mod leader_election;
+#[cfg(feature = "ingress")]
+pub mod pertisk_crd;
 
 #[cfg(feature = "ingress")]
 pub use controller::{IngressController, IngressControllerConfig};

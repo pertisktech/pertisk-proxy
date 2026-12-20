@@ -5,6 +5,7 @@ use crate::ingress::gateway_api::{
     Gateway, GatewayClass, HTTPBackendRef, HTTPRoute, HTTPRouteMatch, HTTPRouteRule,
     ParentReference, SecretObjectReference,
 };
+use crate::ingress::pertisk_crd::{self, PertiskBackend, PertiskIngress};
 use crate::log::{ProxyLog, ProxyLogEntry};
 use crate::proxy::apply;
 use crate::proxy_config::{
@@ -119,6 +120,18 @@ impl IngressController {
             watcher::Config::default().fields("type=kubernetes.io/tls"),
             Arc::clone(&notify),
             "Secret",
+        );
+        spawn_kube_watch_if_served::<PertiskBackend>(
+            client.clone(),
+            ns.clone(),
+            Arc::clone(&notify),
+            "PertiskBackend",
+        );
+        spawn_kube_watch_if_served::<PertiskIngress>(
+            client.clone(),
+            ns.clone(),
+            Arc::clone(&notify),
+            "PertiskIngress",
         );
         if self.config.gateway_api_enabled {
             spawn_kube_watch::<Gateway>(
@@ -262,6 +275,15 @@ impl IngressController {
                     .extend(hosts.into_iter());
             }
         }
+
+        let (n_pertisk_backends, n_pertisk_ingresses) = self
+            .reconcile_pertisk_crds(
+                &mut backends,
+                &mut sites,
+                &mut backend_names,
+                &mut tls_secrets,
+            )
+            .await;
 
         // Reconcile Gateway API (Gateway + HTTPRoute) when enabled.
         let (n_gateways, n_httproutes) = if self.config.gateway_api_enabled {
@@ -411,22 +433,225 @@ impl IngressController {
             *self.runtime_config.write().await = config;
         }
         info!(
-            "Ingress reconciliation complete ({} backends, {} sites, TLS {}/{} Secrets loaded, {} Gateways, {} HTTPRoutes)",
+            "Ingress reconciliation complete ({} backends, {} sites, TLS {}/{} Secrets loaded, {} Gateways, {} HTTPRoutes, {} PertiskBackends, {} PertiskIngresses)",
             n_backends,
             n_sites,
             n_tls_loaded,
             n_tls_referenced,
             n_gateways,
-            n_httproutes
+            n_httproutes,
+            n_pertisk_backends,
+            n_pertisk_ingresses
         );
         let _ = self
             .proxy_log
             .push(ProxyLogEntry::config_reload(format!(
-                "Ingress reconciliation: {} backends, {} sites, TLS {}/{} Secrets loaded, {} Gateways, {} HTTPRoutes",
-                n_backends, n_sites, n_tls_loaded, n_tls_referenced, n_gateways, n_httproutes
+                "Ingress reconciliation: {} backends, {} sites, TLS {}/{} Secrets loaded, {} Gateways, {} HTTPRoutes, {} PertiskBackends, {} PertiskIngresses",
+                n_backends,
+                n_sites,
+                n_tls_loaded,
+                n_tls_referenced,
+                n_gateways,
+                n_httproutes,
+                n_pertisk_backends,
+                n_pertisk_ingresses
             )))
             .await;
         Ok(())
+    }
+
+    /// Load PertiskBackend + PertiskIngress (proxy.pertisk.tech) into the same config as Ingress.
+    /// Returns `(backends, ingresses)` loaded; `(0, 0)` when the CRDs are not installed.
+    async fn reconcile_pertisk_crds(
+        &self,
+        backends: &mut Vec<Backend>,
+        sites: &mut Vec<Site>,
+        backend_names: &mut HashMap<String, String>,
+        tls_secrets: &mut HashMap<(String, String), Vec<String>>,
+    ) -> (usize, usize) {
+        let backend_api: Api<PertiskBackend> = match self.config.namespace.as_deref() {
+            Some(ns) if !ns.is_empty() => Api::namespaced(self.client.clone(), ns),
+            _ => Api::all(self.client.clone()),
+        };
+        let ingress_api: Api<PertiskIngress> = match self.config.namespace.as_deref() {
+            Some(ns) if !ns.is_empty() => Api::namespaced(self.client.clone(), ns),
+            _ => Api::all(self.client.clone()),
+        };
+        let crd_backends_list = match backend_api.list(&ListParams::default()).await {
+            Ok(list) => list.items,
+            Err(e) if secret_is_not_found(&e) => return (0, 0),
+            Err(e) => {
+                warn!(error = %e, "Failed to list PertiskBackends");
+                return (0, 0);
+            }
+        };
+        let crd_ingresses_list = match ingress_api.list(&ListParams::default()).await {
+            Ok(list) => list.items,
+            Err(e) if secret_is_not_found(&e) => Vec::new(),
+            Err(e) => {
+                warn!(error = %e, "Failed to list PertiskIngresses");
+                Vec::new()
+            }
+        };
+
+        // (namespace, PertiskBackend name) -> Backend.name in the generated config
+        let mut crd_backends: HashMap<(String, String), String> = HashMap::new();
+        for pb in &crd_backends_list {
+            let ns = pb.namespace().unwrap_or_else(|| "default".to_string());
+            let name = pb.name_any();
+            let upstreams: Vec<Upstream> = pb
+                .spec
+                .upstreams
+                .iter()
+                .filter_map(|u| {
+                    let address = u.address.trim();
+                    if address.is_empty() {
+                        return None;
+                    }
+                    let addr = match pertisk_crd::bare_service_ref(
+                        address,
+                        self.config.default_backend_port,
+                    ) {
+                        Some((service, port)) => resolve_upstream_addr(service, &ns, port),
+                        None => address.to_string(),
+                    };
+                    Some(Upstream {
+                        addr,
+                        weight: u.weight.unwrap_or(1).max(0) as u32,
+                    })
+                })
+                .collect();
+            if upstreams.is_empty() {
+                warn!("PertiskBackend {}/{} has no upstreams; skipping", ns, name);
+                continue;
+            }
+            let backend_name = format!("pertiskbackend.{ns}.{name}");
+            backends.push(Backend {
+                name: backend_name.clone(),
+                upstreams,
+                algorithm: pertisk_crd::algorithm_from_crd(pb.spec.algorithm.as_deref()),
+                health_path: pb
+                    .spec
+                    .health_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string),
+                health_interval_secs: pb.spec.health_interval_seconds.unwrap_or(10).max(1) as u64,
+            });
+            backend_names.insert(backend_name.clone(), backend_name.clone());
+            crd_backends.insert((ns, name), backend_name);
+        }
+
+        let mut n_ingresses = 0usize;
+        for pi in &crd_ingresses_list {
+            let spec = &pi.spec;
+            let ns = pi.namespace().unwrap_or_else(|| "default".to_string());
+            let name = pi.name_any();
+
+            if let (Some(class), Some(want)) =
+                (spec.ingress_class_name.as_deref(), self.config.ingress_class.as_deref())
+            {
+                if !class.is_empty() && class != want {
+                    continue;
+                }
+            }
+
+            let backend_ref = spec.backend_ref.name.trim();
+            let Some(backend_name) = crd_backends.get(&(ns.clone(), backend_ref.to_string()))
+            else {
+                warn!(
+                    "PertiskIngress {}/{} references PertiskBackend {:?}, which is missing or has no upstreams; skipping",
+                    ns, name, backend_ref
+                );
+                continue;
+            };
+
+            let host = spec
+                .host
+                .as_deref()
+                .map(str::trim)
+                .filter(|h| !h.is_empty())
+                .unwrap_or("*")
+                .to_string();
+            let annotations = pi.metadata.annotations.as_ref();
+            let geoip = crate::geoip::policy_from_annotations(annotations);
+            let security = crate::security::policy_from_annotations(annotations);
+            let (access_list_id, waf_policy_id) =
+                crate::api::kubernetes::policy_ids_from_annotations(annotations);
+
+            let routes: Vec<PathRewrite> = if spec.routes.is_empty() {
+                vec![PathRewrite {
+                    path_type: PathMatchType::Prefix,
+                    path: "/".to_string(),
+                    ..Default::default()
+                }]
+            } else {
+                spec.routes
+                    .iter()
+                    .map(|r| PathRewrite {
+                        path_type: pertisk_crd::path_type_from_crd(r.path_type.as_deref()),
+                        path: if r.path.trim().is_empty() {
+                            "/".to_string()
+                        } else {
+                            r.path.trim().to_string()
+                        },
+                        rewrite: r
+                            .rewrite
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                        ..Default::default()
+                    })
+                    .collect()
+            };
+            for route in routes {
+                sites.push(Site {
+                    host: host.clone(),
+                    routes: vec![route],
+                    backend: backend_name.clone(),
+                    security_headers: None,
+                    ingress_namespace: Some(ns.clone()),
+                    ingress_name: Some(name.clone()),
+                    k8s_resource_kind: Some("pertiskingress".to_string()),
+                    http3_alt_svc_enabled: true,
+                    forward_client_ip: true,
+                    access_list_id: access_list_id.clone(),
+                    waf_policy_id: waf_policy_id.clone(),
+                    geoip: geoip.clone(),
+                    security: security.clone(),
+                });
+            }
+
+            if let Some(tls) = spec.tls.as_ref() {
+                if let Some(secret_name) = tls
+                    .secret_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let mut hosts: Vec<String> = tls
+                        .hosts
+                        .iter()
+                        .map(|h| h.trim().to_string())
+                        .filter(|h| !h.is_empty())
+                        .collect();
+                    if host != "*" {
+                        hosts.push(host.clone());
+                    }
+                    if !hosts.is_empty() {
+                        tls_secrets
+                            .entry((ns.clone(), secret_name.to_string()))
+                            .or_default()
+                            .extend(hosts);
+                    }
+                }
+            }
+            n_ingresses += 1;
+        }
+
+        (crd_backends.len(), n_ingresses)
     }
 
     /// Set GatewayClass status Accepted=True for classes managed by this controller.
@@ -942,6 +1167,36 @@ fn spawn_kube_watch<K>(
             }
         }
         warn!(kind, "watch stream ended");
+    });
+}
+
+/// Like [`spawn_kube_watch`] for optional CRDs: when the API server does not serve `K`
+/// (CRD never applied), log once and skip the watch instead of retrying forever. The
+/// periodic reconcile still lists `K`, so CRDs applied later are picked up on the next pass.
+fn spawn_kube_watch_if_served<K>(
+    client: Client,
+    namespace: Option<String>,
+    notify: Arc<Notify>,
+    kind: &'static str,
+) where
+    K: Clone + DeserializeOwned + Debug + Send + Sync + 'static,
+    K: Resource<Scope = kube::core::NamespaceResourceScope>,
+    <K as Resource>::DynamicType: Default,
+{
+    tokio::spawn(async move {
+        let api: Api<K> = match namespace.as_deref() {
+            Some(ns) if !ns.is_empty() => Api::namespaced(client.clone(), ns),
+            _ => Api::all(client.clone()),
+        };
+        match api.list(&ListParams::default().limit(1)).await {
+            Err(e) if secret_is_not_found(&e) => {
+                info!(kind, "CRD not installed; skipping watch");
+                return;
+            }
+            Err(e) => warn!(kind, error = %e, "CRD probe failed; watching anyway"),
+            Ok(_) => {}
+        }
+        spawn_kube_watch::<K>(client, namespace, watcher::Config::default(), notify, kind);
     });
 }
 

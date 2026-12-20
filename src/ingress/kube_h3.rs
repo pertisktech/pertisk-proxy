@@ -145,10 +145,26 @@ async fn discover(tcp: &kube::Client) -> Result<Vec<SocketAddr>> {
     if endpoints.is_empty() {
         return Err(anyhow!("no ready endpoints for default/kubernetes"));
     }
-    // Spread controller replicas across control-plane nodes.
-    let shift = std::process::id() as usize % endpoints.len();
-    endpoints.rotate_left(shift);
-    Ok(endpoints)
+    Ok(prefer_service_host(endpoints, service_host()))
+}
+
+/// The apiserver the TCP client is configured for. Other endpoints are only
+/// failover: control-plane replicas are not guaranteed to share one store.
+fn service_host() -> Option<SocketAddr> {
+    let host = std::env::var("KUBERNETES_SERVICE_HOST").ok()?;
+    let port = std::env::var("KUBERNETES_SERVICE_PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(443);
+    Some(SocketAddr::new(host.trim().parse().ok()?, port))
+}
+
+fn prefer_service_host(mut endpoints: Vec<SocketAddr>, preferred: Option<SocketAddr>) -> Vec<SocketAddr> {
+    if let Some(preferred) = preferred.filter(|p| endpoints.contains(p)) {
+        endpoints.retain(|e| *e != preferred);
+        endpoints.insert(0, preferred);
+    }
+    endpoints
 }
 
 fn is_kubernetes_slice(slice: &EndpointSlice) -> bool {
@@ -350,6 +366,16 @@ mod tests {
         assert!(is_kubernetes_slice(&slice("kubernetes", None)));
         assert!(is_kubernetes_slice(&slice("kubernetes-abcde", Some("kubernetes"))));
         assert!(!is_kubernetes_slice(&slice("kubernetes-dashboard", Some("kubernetes-dashboard"))));
+    }
+
+    #[test]
+    fn service_host_is_dialed_first_only_when_it_is_an_endpoint() {
+        let a: SocketAddr = "10.1.1.14:6443".parse().unwrap();
+        let b: SocketAddr = "10.1.1.39:6443".parse().unwrap();
+        let cluster_ip: SocketAddr = "10.96.0.1:443".parse().unwrap();
+        assert_eq!(prefer_service_host(vec![a, b], Some(b)), vec![b, a]);
+        assert_eq!(prefer_service_host(vec![a, b], Some(cluster_ip)), vec![a, b]);
+        assert_eq!(prefer_service_host(vec![a, b], None), vec![a, b]);
     }
 
     #[test]
