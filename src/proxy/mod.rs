@@ -701,13 +701,8 @@ impl ProxyHttp for Gateway {
             ctx.is_registry = is_registry;
         }
 
-        let peer = Box::new(configure_upstream_peer(
-            &plan.peer_host,
-            plan.peer_port,
-            &host,
-            plan.use_tls,
-            ctx,
-        ));
+        let addr = resolve_upstream(&plan.peer_host, plan.peer_port).await?;
+        let peer = Box::new(configure_upstream_peer(addr, plan.peer_port, &host, plan.use_tls, ctx));
         ctx.log_upstream = Some(format!("{}:{}", plan.peer_host, plan.peer_port));
         Ok(peer)
     }
@@ -1081,14 +1076,34 @@ impl ProxyHttp for Gateway {
     }
 }
 
+/// Resolves the upstream before pingora sees it: `HttpPeer::new` resolves
+/// synchronously and panics when the name does not resolve (e.g. cluster DNS
+/// down). A failed lookup is a 502 for this request only.
+async fn resolve_upstream(peer_host: &str, peer_port: u16) -> Result<std::net::SocketAddr> {
+    let lookup = tokio::net::lookup_host((peer_host, peer_port)).await;
+    match lookup.map(|mut addrs| addrs.next()) {
+        Ok(Some(addr)) => Ok(addr),
+        Ok(None) => Err(upstream_lookup_error(peer_host, peer_port, "no addresses")),
+        Err(err) => Err(upstream_lookup_error(peer_host, peer_port, &err.to_string())),
+    }
+}
+
+fn upstream_lookup_error(peer_host: &str, peer_port: u16, reason: &str) -> Box<Error> {
+    tracing::warn!(upstream = %format!("{peer_host}:{peer_port}"), reason, "upstream name did not resolve");
+    Error::explain(
+        ErrorType::HTTPStatus(502),
+        format!("upstream {peer_host}:{peer_port} did not resolve: {reason}"),
+    )
+}
+
 fn configure_upstream_peer(
-    peer_host: &str,
+    addr: std::net::SocketAddr,
     peer_port: u16,
     sni: &str,
     use_tls: bool,
     ctx: &RequestCtx,
 ) -> HttpPeer {
-    let mut peer = HttpPeer::new((peer_host, peer_port), use_tls, sni.to_string());
+    let mut peer = HttpPeer::new(addr, use_tls, sni.to_string());
     // Internal upstreams (Proxmox, etc.) often use self-signed certs.
     if use_tls {
         peer.options.verify_cert = false;
@@ -1316,5 +1331,18 @@ mod alt_svc_tests {
     fn alt_svc_omitted_when_h3_disabled() {
         let ctx = RequestCtx::default();
         assert!(alt_svc_header_value(false, 443, "example.com", &ctx).is_none());
+    }
+}
+
+#[cfg(test)]
+mod upstream_resolve_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unresolvable_upstream_is_a_502_not_a_panic() {
+        let err = resolve_upstream("whoami.lab-verify.svc.invalid", 80).await.unwrap_err();
+        assert_eq!(err.etype(), &ErrorType::HTTPStatus(502));
+        let addr = resolve_upstream("127.0.0.1", 8080).await.unwrap();
+        assert_eq!(addr, "127.0.0.1:8080".parse().unwrap());
     }
 }
